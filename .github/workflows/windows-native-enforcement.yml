@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   native-owner-path:
-    if: github.repository == 'Fr4med/lockuntil-downloads' && github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.event.repository.private == false
+    if: github.repository == 'Fr4med/lockuntil-downloads' && github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.event.repository.private == false && github.event.repository.visibility == 'public'
     runs-on: windows-2025
     timeout-minutes: 15
     permissions:
@@ -32,12 +32,13 @@ jobs:
           QA_SHA256: ${{ inputs.sha256 }}
           QA_BYTES: ${{ inputs.bytes }}
           REPOSITORY_IS_PRIVATE: ${{ github.event.repository.private }}
+          REPOSITORY_VISIBILITY: ${{ github.event.repository.visibility }}
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
           Set-StrictMode -Version Latest
           $summary = [ordered]@{ success=$false; audit=$false; enforced=$false; restored=$false; stageStates=@(); launches=@(); errorType=$null; failureStage=$null; failureLines=@(); applicationIdentityRestored=$true; nativeReady=$false; enrollmentAuthorized=$false; environment='GitHub-hosted Windows Server 2025'; scope='owner-path-blocklist-v1'; cleanup='Discard this disposable hosted VM; recreate from a fresh image.' }
-          $summary.gates=[ordered]@{githubActions=$null;hostedRunner=$null;windowsRunner=$null;x64Runner=$null;pinnedRepository=$null;manualDispatch=$null;firstAttempt=$null;publicRepository=$null;imageIsWin25=$null;imageIsWin2025=$null;tokenPresent=$null;microsoftManufacturer=$null;virtualMachineModel=$null;notDomainJoined=$null;expectedServerOS=$null;administrator=$null}
+          $summary.gates=[ordered]@{githubActions=$null;hostedRunner=$null;windowsRunner=$null;x64Runner=$null;pinnedRepository=$null;manualDispatch=$null;firstAttempt=$null;publicRepository=$null;publicVisibility=$null;imageIsWin25=$null;imageIsWin2025=$null;imageIsWin25Vs2026=$null;tokenPresent=$null;microsoftManufacturer=$null;virtualMachineModel=$null;notDomainJoined=$null;expectedServerOS=$null;administrator=$null}
           $summary.assetDownload=[ordered]@{requested=$false;responseReceived=$false;statusCode=$null;apiAccess='not-requested';redirects=0;bytesVerified=$false;hashVerified=$false}
           $script:currentStage='startup'
           $privateRoot=$null; $startedAppId=$false; $runnerStarted=$false; $policyRestored=$false
@@ -182,13 +183,16 @@ jobs:
             $summary.gates.windowsRunner=$env:RUNNER_OS -ceq 'Windows'; $summary.gates.x64Runner=$env:RUNNER_ARCH -ceq 'X64'
             $summary.gates.pinnedRepository=$env:GITHUB_REPOSITORY -ceq 'Fr4med/lockuntil-downloads'; $summary.gates.manualDispatch=$env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch'
             $summary.gates.firstAttempt=$env:GITHUB_RUN_ATTEMPT -ceq '1'; $summary.gates.publicRepository=$env:REPOSITORY_IS_PRIVATE -ceq 'false'
+            $summary.gates.publicVisibility=$env:REPOSITORY_VISIBILITY -ceq 'public'
             $summary.gates.imageIsWin25=$env:ImageOS -ceq 'win25'; $summary.gates.imageIsWin2025=$env:ImageOS -ceq 'win2025'
+            $summary.gates.imageIsWin25Vs2026=$env:ImageOS -ceq 'win25-vs2026'
             $summary.gates.tokenPresent=-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)
             Require ($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows' -and $env:RUNNER_ARCH -ceq 'X64')
             SetStage 'repository-dispatch'
-            Require ($env:GITHUB_REPOSITORY -ceq 'Fr4med/lockuntil-downloads' -and $env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch' -and $env:GITHUB_RUN_ATTEMPT -ceq '1' -and $env:REPOSITORY_IS_PRIVATE -ceq 'false')
+            Require ($env:GITHUB_REPOSITORY -ceq 'Fr4med/lockuntil-downloads' -and $env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch' -and $env:GITHUB_RUN_ATTEMPT -ceq '1' -and $env:REPOSITORY_IS_PRIVATE -ceq 'false' -and $env:REPOSITORY_VISIBILITY -ceq 'public')
             SetStage 'image-token'
-            Require ($env:ImageOS -ceq 'win25' -and -not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN))
+            # Both exact labels identify the Windows2025 images in GitHub's runner-images source.
+            Require ($env:ImageOS -cin @('win25','win25-vs2026') -and -not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN))
             SetStage 'input-format'
             Require ($env:QA_ASSET_ID -cmatch '^[1-9][0-9]{0,18}$' -and $env:QA_SHA256 -cmatch '^[A-Fa-f0-9]{64}$' -and $env:QA_BYTES -cmatch '^[1-9][0-9]{0,8}$')
             SetStage 'input-bounds'
