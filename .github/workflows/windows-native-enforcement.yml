@@ -1,0 +1,249 @@
+name: Windows native enforcement validation
+on:
+  workflow_dispatch:
+    inputs:
+      asset_id:
+        description: Private draft QA bundle asset ID
+        required: true
+        type: string
+      sha256:
+        description: Exact SHA256 of the reviewed QA bundle
+        required: true
+        type: string
+      bytes:
+        description: Exact bundle length, at most 250 MiB
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  native-owner-path:
+    if: github.repository == 'Fr4med/lockuntil-downloads' && github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Validate only the disposable owner-path case
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          QA_ASSET_ID: ${{ inputs.asset_id }}
+          QA_SHA256: ${{ inputs.sha256 }}
+          QA_BYTES: ${{ inputs.bytes }}
+          REPOSITORY_IS_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Set-StrictMode -Version Latest
+          $summary = [ordered]@{ success=$false; audit=$false; enforced=$false; restored=$false; stageStates=@(); launches=@(); errorType=$null; applicationIdentityRestored=$true; nativeReady=$false; enrollmentAuthorized=$false; environment='GitHub-hosted Windows Server 2025'; scope='owner-path-blocklist-v1'; cleanup='Discard this disposable hosted VM; recreate from a fresh image.' }
+          $privateRoot=$null; $startedAppId=$false; $runnerStarted=$false; $policyRestored=$false
+          function Require([bool]$condition) { if (-not $condition) { throw [InvalidOperationException]::new('Validation prerequisite refused.') } }
+          function NoRedirectedAncestors([string]$path) {
+            for($node=$path; $node; $node=[IO.Path]::GetDirectoryName($node)) {
+              if(Test-Path -LiteralPath $node) { Require (((Get-Item -LiteralPath $node -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) }
+            }
+          }
+          function ReadPrivateJson([string]$path, [long]$maximum=1048576) {
+            NoRedirectedAncestors $path
+            $file=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+            try { Require ($file.Length -gt 0 -and $file.Length -le $maximum); $reader=[IO.StreamReader]::new($file,[Text.UTF8Encoding]::new($false,$true)); try { return ($reader.ReadToEnd() | ConvertFrom-Json -Depth 20) } finally { $reader.Dispose() } } finally { $file.Dispose() }
+          }
+          function InvokePrivate([string]$exe, [string[]]$arguments, [string]$label, [int]$seconds, [bool]$preserveCleanup=$false) {
+            $outFile=Join-Path $privateRoot ($label+'.stdout'); $errFile=Join-Path $privateRoot ($label+'.stderr')
+            $start=[Diagnostics.ProcessStartInfo]::new($exe); $start.UseShellExecute=$false; $start.CreateNoWindow=$true
+            $start.WorkingDirectory=$privateRoot; $start.RedirectStandardOutput=$true; $start.RedirectStandardError=$true
+            foreach($arg in $arguments) { $start.ArgumentList.Add($arg) }
+            # The token is used only by the download request, never inherited by the QA tools.
+            $null=$start.Environment.Remove('GITHUB_TOKEN')
+            $process=[Diagnostics.Process]::Start($start)
+            Require ($null -ne $process)
+            try {
+              $output=$process.StandardOutput.ReadToEndAsync(); $errorOutput=$process.StandardError.ReadToEndAsync()
+              if(-not $process.WaitForExit($seconds*1000)) {
+                # The policy runner has its own three-minute work deadline. Give restoration
+                # another 90 seconds; never force-kill a policy restoration operation.
+                if($preserveCleanup) { Require ($process.WaitForExit(90000)) }
+                else { $process.Kill(); $null=$process.WaitForExit(5000); throw [TimeoutException]::new('Private read-only command timed out.') }
+              }
+              $outText=$output.GetAwaiter().GetResult(); $errText=$errorOutput.GetAwaiter().GetResult()
+              Require ($outText.Length -le 8388608 -and $errText.Length -le 1048576)
+              [IO.File]::WriteAllText($outFile,$outText,[Text.UTF8Encoding]::new($false))
+              [IO.File]::WriteAllText($errFile,$errText,[Text.UTF8Encoding]::new($false))
+              return [pscustomobject]@{Code=$process.ExitCode; Out=$outFile; Error=$errFile}
+            } finally { $process.Dispose() }
+          }
+          function DownloadBundle([string]$destination, [long]$expectedBytes, [string]$expectedHash) {
+            $handler=[Net.Http.SocketsHttpHandler]::new(); $handler.AllowAutoRedirect=$false; $handler.UseCookies=$false
+            $handler.Credentials=$null; $handler.DefaultProxyCredentials=$null; $handler.AutomaticDecompression=[Net.DecompressionMethods]::None
+            $handler.ConnectTimeout=[TimeSpan]::FromSeconds(15)
+            $client=[Net.Http.HttpClient]::new($handler); $client.Timeout=[Threading.Timeout]::InfiniteTimeSpan
+            $deadline=[Threading.CancellationTokenSource]::new([TimeSpan]::FromMinutes(2))
+            $url=[Uri]::new('https://api.github.com/repos/Fr4med/lockuntil-downloads/releases/assets/'+$env:QA_ASSET_ID)
+            $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal); $null=$seen.Add($url.AbsoluteUri); $hops=0
+            try {
+              while($true) {
+                $request=[Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get,$url)
+                $request.Headers.UserAgent.ParseAdd('LockUntil-NativeValidation/1.0'); $request.Headers.AcceptEncoding.ParseAdd('identity')
+                $request.Headers.Accept.ParseAdd('application/octet-stream')
+                if($hops -eq 0) { $request.Headers.Authorization=[Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$env:GITHUB_TOKEN); $request.Headers.Add('X-GitHub-Api-Version','2022-11-28') }
+                $response=$null
+                try {
+                  $response=$client.SendAsync($request,[Net.Http.HttpCompletionOption]::ResponseHeadersRead,$deadline.Token).GetAwaiter().GetResult()
+                  Require ($response.RequestMessage.RequestUri -eq $url)
+                  $code=[int]$response.StatusCode
+                  if($code -eq 403 -or $code -eq 404) { throw [UnauthorizedAccessException]::new('Private draft access refused. No permission or visibility change is permitted.') }
+                  if($code -in @(301,302,303,307,308)) {
+                    $next=$response.Headers.Location
+                    Require ($hops -lt 2 -and $null -ne $next -and $next.IsAbsoluteUri)
+                    Require ($next.Scheme -ceq 'https' -and $next.Host -ceq 'release-assets.githubusercontent.com' -and $next.IsDefaultPort -and -not $next.UserInfo -and -not $next.Fragment)
+                    Require ($next.OriginalString.Length -le 16384 -and -not $next.OriginalString.Contains('\') -and $seen.Add($next.AbsoluteUri))
+                    $url=$next; $hops++; continue
+                  }
+                  Require ($code -eq 200 -and @($response.Content.Headers.ContentEncoding | Where-Object { $_ -ne 'identity' }).Count -eq 0)
+                  $length=$response.Content.Headers.ContentLength
+                  Require ($null -eq $length -or $length -eq $expectedBytes)
+                  $readStream=$response.Content.ReadAsStreamAsync($deadline.Token).GetAwaiter().GetResult()
+                  $output=[IO.File]::Open($destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                  try {
+                    $buffer=[byte[]]::new(65536); [long]$total=0
+                    while($true) {
+                      $amount=[int][Math]::Min($buffer.Length,$expectedBytes-$total+1)
+                      $read=$readStream.ReadAsync($buffer,0,$amount,$deadline.Token).GetAwaiter().GetResult()
+                      if($read -eq 0) { break }; $total+=$read; Require ($total -le $expectedBytes)
+                      $output.WriteAsync($buffer,0,$read,$deadline.Token).GetAwaiter().GetResult()
+                    }
+                    Require ($total -eq $expectedBytes); $output.Flush($true)
+                  } finally { $output.Dispose(); $readStream.Dispose() }
+                  $deadline.Token.ThrowIfCancellationRequested()
+                  Require ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ceq $expectedHash.ToUpperInvariant())
+                  $deadline.Token.ThrowIfCancellationRequested(); return
+                } finally { if($null -ne $response) { $response.Dispose() }; $request.Dispose() }
+              }
+            } finally { $deadline.Dispose(); $client.Dispose() }
+          }
+          function ExtractBounded([string]$archive, [string]$destination) {
+            Require (-not (Test-Path -LiteralPath $destination)); NoRedirectedAncestors $destination
+            $zip=[IO.Compression.ZipFile]::OpenRead($archive)
+            try {
+              Require ($zip.Entries.Count -gt 0 -and $zip.Entries.Count -le 1000)
+              $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); [long]$expanded=0
+              foreach($entry in $zip.Entries) {
+                $name=$entry.FullName; Require ($name.Length -gt 0 -and $name.Length -le 240 -and -not $name.StartsWith('/') -and -not $name.Contains('\') -and -not $name.EndsWith('/'))
+                $parts=$name.Split('/'); Require ($parts.Count -le 2 -and ($parts.Count -eq 1 -or $parts[0] -in @('fixture','licenses')))
+                foreach($part in $parts) { Require ($part -notin @('','.','..') -and $part -notmatch '[\x00-\x1F<>:"|?*]' -and $part -notmatch '[ .]$' -and $part -notmatch '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|$)') }
+                Require ($seen.Add($name))
+                $extension=[IO.Path]::GetExtension($name).ToLowerInvariant()
+                $runtimeJson=$name -in @('LockUntil.NativeValidation.Runner.deps.json','LockUntil.NativeValidation.Runner.runtimeconfig.json','fixture/LockUntil.NativeValidation.Fixture.deps.json','fixture/LockUntil.NativeValidation.Fixture.runtimeconfig.json')
+                $license=$name -in @('licenses/LICENSE.TXT','licenses/THIRD-PARTY-NOTICES.TXT')
+                Require ($extension -in @('.dll','.exe') -or $runtimeJson -or $license)
+                $mode=($entry.ExternalAttributes -shr 16) -band 0xF000
+                Require ($mode -in @(0,0x8000) -and ($entry.ExternalAttributes -band 0x410) -eq 0)
+                Require ($entry.Length -gt 0 -and $entry.Length -le 600MB); $expanded+=$entry.Length; Require ($expanded -le 600MB)
+              }
+              $null=[IO.Directory]::CreateDirectory($destination)
+              foreach($entry in $zip.Entries) {
+                $target=[IO.Path]::GetFullPath((Join-Path $destination $entry.FullName))
+                Require ($target.StartsWith($destination+'\',[StringComparison]::OrdinalIgnoreCase))
+                $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)); NoRedirectedAncestors $target
+                $readStream=$entry.Open(); $output=[IO.File]::Open($target,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                try {
+                  $buffer=[byte[]]::new(65536); [long]$count=0
+                  while($true) { $read=$readStream.Read($buffer,0,[int][Math]::Min($buffer.Length,$entry.Length-$count+1)); if($read -eq 0){break}; $count+=$read; Require ($count -le $entry.Length); $output.Write($buffer,0,$read) }
+                  Require ($count -eq $entry.Length); $output.Flush($true)
+                } finally { $output.Dispose(); $readStream.Dispose() }
+              }
+            } finally { $zip.Dispose() }
+          }
+          try {
+            Require ($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows' -and $env:RUNNER_ARCH -ceq 'X64')
+            Require ($env:GITHUB_REPOSITORY -ceq 'Fr4med/lockuntil-downloads' -and $env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch' -and $env:GITHUB_RUN_ATTEMPT -ceq '1' -and $env:REPOSITORY_IS_PRIVATE -ceq 'false')
+            Require ($env:ImageOS -ceq 'win25' -and -not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN))
+            Require ($env:QA_ASSET_ID -cmatch '^[1-9][0-9]{0,18}$' -and $env:QA_SHA256 -cmatch '^[A-Fa-f0-9]{64}$' -and $env:QA_BYTES -cmatch '^[1-9][0-9]{0,8}$')
+            [long]$expectedBytes=$env:QA_BYTES; Require ($expectedBytes -le 250MB)
+            $system=Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 10
+            $os=Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 10
+            Require ($system.Manufacturer -ceq 'Microsoft Corporation' -and $system.Model -ceq 'Virtual Machine' -and -not $system.PartOfDomain)
+            Require ($os.Caption -match 'Windows Server 2025' -and [int]$os.BuildNumber -ge 26100)
+            $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+            try { Require ([Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) } finally { $identity.Dispose() }
+            $temp=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+            Require ($temp -match '^[A-Za-z]:\\' -and $temp -notmatch '^[A-Za-z]:\\Users(?:\\|$)'); NoRedirectedAncestors $temp
+            $privateRoot=Join-Path $temp ('LockUntilNativeLab-'+[guid]::NewGuid().ToString('N')); Require (-not (Test-Path -LiteralPath $privateRoot))
+            $acl=[Security.AccessControl.DirectorySecurity]::new(); $acl.SetAccessRuleProtection($true,$false)
+            $admin=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'); $acl.SetOwner($admin)
+            foreach($sid in @('S-1-5-32-544','S-1-5-18')) { $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),'FullControl','ContainerInherit,ObjectInherit','None','Allow')) }
+            [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($privateRoot),$acl)
+            $archive=Join-Path $privateRoot 'tools.zip'; DownloadBundle $archive $expectedBytes $env:QA_SHA256
+            $env:GITHUB_TOKEN=$null
+            $toolRoot=Join-Path $privateRoot 'tools'; ExtractBounded $archive $toolRoot
+            $runner=Join-Path $toolRoot 'LockUntil.NativeValidation.Runner.exe'; Require (Test-Path -LiteralPath $runner -PathType Leaf)
+            $planResult=InvokePrivate $runner @('--plan') 'plan' 30
+            Require ($planResult.Code -eq 0); $plan=ReadPrivateJson $planResult.Out 65536
+            Require ($plan.format -eq 1 -and $plan.purpose -ceq 'LockUntil.DisposableVm.NativeValidation' -and $plan.caseId -ceq 'owner-path-blocklist-v1' -and $plan.scope -ceq 'owner')
+            [guid]$runId=[guid]::Empty; Require ([guid]::TryParseExact($plan.runId,'D',[ref]$runId))
+            Require ($plan.disposableConfirmation -ceq '' -and $plan.unmanagedConfirmation -ceq '')
+            $dsreg=InvokePrivate (Join-Path $env:windir 'System32/dsregcmd.exe') @('/status') 'dsreg' 20
+            Require ($dsreg.Code -eq 0); $joinText=[IO.File]::ReadAllText($dsreg.Out)
+            foreach($field in @('AzureAdJoined','EnterpriseJoined','DomainJoined','WorkplaceJoined')) { Require ([regex]::Matches($joinText,'(?m)^\s*'+$field+'\s*:\s*NO\s*$').Count -eq 1) }
+            foreach($key in @('HKLM:\SOFTWARE\Microsoft\Enrollments','HKLM:\SOFTWARE\Microsoft\Provisioning\OMADM\Accounts')) {
+              if(Test-Path -LiteralPath $key) {
+                $children=@(Get-ChildItem -LiteralPath $key)
+                if($key.EndsWith('\OMADM\Accounts',[StringComparison]::OrdinalIgnoreCase)) { Require ($children.Count -eq 0) }
+                foreach($child in $children) { [guid]$id=[guid]::Empty; Require (-not [guid]::TryParse($child.PSChildName,[ref]$id)) }
+              }
+            }
+            $readPolicy=@'
+          $ErrorActionPreference='Stop'
+          Import-Module AppLocker -ErrorAction Stop
+          @{local=(Get-AppLockerPolicy -Local -Xml);effective=(Get-AppLockerPolicy -Effective -Xml)} | ConvertTo-Json -Compress
+          '@
+            $ps=Join-Path $env:windir 'System32/WindowsPowerShell/v1.0/powershell.exe'
+            $readResult=InvokePrivate $ps @('-NoProfile','-NonInteractive','-EncodedCommand',[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($readPolicy))) 'policy-preflight' 30
+            Require ($readResult.Code -eq 0); $policies=ReadPrivateJson $readResult.Out
+            $xml=[Xml.XmlReaderSettings]::new(); $xml.DtdProcessing=[Xml.DtdProcessing]::Prohibit; $xml.XmlResolver=$null
+            foreach($text in @($policies.local,$policies.effective)) {
+              $reader=[Xml.XmlReader]::Create([IO.StringReader]::new($text),$xml)
+              try { $doc=[Xml.XmlDocument]::new(); $doc.XmlResolver=$null; $doc.Load($reader); Require ($doc.DocumentElement.Name -ceq 'AppLockerPolicy' -and $doc.DocumentElement.ChildNodes.Count -eq 0) } finally { $reader.Dispose() }
+            }
+            Require ([string]$policies.local -ceq [string]$policies.effective)
+            # This explicitly selected hosted VM is discarded after the job and recreated
+            # from a fresh image. Fresh checks above establish the unmanaged test scope.
+            $plan.disposableConfirmation='This is a disposable Windows VM with an approved restoration plan.'
+            $plan.unmanagedConfirmation='I independently verified this VM has no domain, MDM or company policy.'
+            $planFile=Join-Path $privateRoot 'approved-plan.json'; [IO.File]::WriteAllText($planFile,($plan | ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
+            $appId=Get-Service -Name AppIDSvc; Require ($appId.Status -in @('Stopped','Running'))
+            try { if($appId.Status -eq 'Stopped') { $startedAppId=$true; $appId.Start(); $appId.WaitForStatus('Running',[TimeSpan]::FromSeconds(20)) } } finally { $appId.Dispose() }
+            $runnerStarted=$true
+            $run=InvokePrivate $runner @('--run',$planFile) 'run' 180 $true
+            if($run.Code -eq 2) { $refusal=ReadPrivateJson $run.Error 65536; if($refusal.error -cmatch '^[A-Za-z][A-Za-z0-9]{0,79}$') { $summary.errorType=$refusal.error }; throw [InvalidOperationException]::new('Runner refused.') }
+            $resultSummary=ReadPrivateJson $run.Out 65536
+            $expectedEvidence=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) ('LockUntilNativeValidation\'+$runId.ToString('D')+'\results.json')
+            Require ([string]$resultSummary.evidencePath -ceq $expectedEvidence)
+            $result=ReadPrivateJson $expectedEvidence
+            Require ($result.format -eq 1 -and $result.product -ceq 'LockUntil' -and $result.caseId -ceq 'owner-path-blocklist-v1' -and $result.scope -ceq 'owner' -and $result.runId -ceq $plan.runId)
+            Require ($result.nativeReady -is [bool] -and -not $result.nativeReady -and $result.enrollmentAuthorized -is [bool] -and -not $result.enrollmentAuthorized)
+            foreach($flag in @('success','auditPassed','enforcementObserved','restored')) { Require ($result.$flag -is [bool]) }
+            $summary.audit=$result.auditPassed; $summary.enforced=$result.enforcementObserved; $summary.restored=$result.restored; $policyRestored=$result.restored
+            $summary.stageStates=@($result.stages | ForEach-Object { Require ($_.state -in @('audit','enforced','inactive','audit_required','recovery_required','unavailable')); [string]$_.state })
+            $summary.launches=@($result.launches | ForEach-Object {
+              Require ($_.phase -in @('before','audit','enforced','after-cleanup') -and $_.fixture -in @('Allowed.exe','Denied.exe') -and $_.passed -is [bool] -and $_.exited -is [bool])
+              [ordered]@{phase=$_.phase; file=[IO.Path]::GetFileName($_.fixture); passed=$_.passed; exited=$_.exited}
+            })
+            $summary.success=($run.Code -eq 0 -and $result.success -and $summary.audit -and $summary.enforced -and $policyRestored -and @($summary.launches | Where-Object { -not $_.passed -or -not $_.exited }).Count -eq 0)
+            if(-not $summary.success) { $summary.errorType='NativeValidationFailed' }
+          } catch {
+            if($null -eq $summary.errorType) { $summary.errorType=$_.Exception.GetBaseException().GetType().Name }
+          } finally {
+            $env:GITHUB_TOKEN=$null
+            if($startedAppId) {
+              if($policyRestored -or -not $runnerStarted) {
+                try { $controller=[ServiceProcess.ServiceController]::new('AppIDSvc'); try { $controller.Stop(); $controller.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(20)) } finally { $controller.Dispose() } }
+                catch { $summary.applicationIdentityRestored=$false; $summary.success=$false; if($null -eq $summary.errorType){$summary.errorType=$_.Exception.GetBaseException().GetType().Name} }
+              } else { $summary.applicationIdentityRestored=$false; $summary.success=$false }
+            }
+            # No raw plans, SIDs, hashes, exception detail, paths or policy XML enter logs.
+            # No artifact upload, cache, checkout, extra permissions or public draft change.
+            $summary | ConvertTo-Json -Depth 6 -Compress
+          }
+          if(-not $summary.success) { exit 1 }
