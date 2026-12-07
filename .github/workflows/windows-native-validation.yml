@@ -1,0 +1,110 @@
+name: Read-only Windows native prerequisites
+
+# Standard GitHub-hosted runners in public repositories are free independently
+# of included compute. Do not change this to a private, larger or self-hosted
+# runner. This is Windows Server evidence, not Windows 10/11 compatibility proof.
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lockuntil-readonly-windows-native-prerequisites
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: ${{ github.repository == 'Fr4med/lockuntil-downloads' && github.event.repository.private == false && github.event.repository.visibility == 'public' && github.event_name == 'workflow_dispatch' && github.run_attempt == 1 }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      # No checkout, downloaded actions, credentials, installer, artifacts or cache.
+      - name: Report read-only Windows and AppLocker capabilities
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $os = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 20
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          try {
+            $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+            $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          } finally { $identity.Dispose() }
+
+          $commandNames = @('Get-AppLockerPolicy', 'Get-AppLockerFileInformation', 'Test-AppLockerPolicy', 'Set-AppLockerPolicy')
+          $commands = foreach ($name in $commandNames) {
+            [ordered]@{ name = $name; available = [bool](Get-Command $name -ErrorAction SilentlyContinue) }
+          }
+          $service = Get-CimInstance Win32_Service -Filter "Name='AppIDSvc'" -OperationTimeoutSec 20
+          $policy = [ordered]@{ queryAttempted = $false; readSucceeded = $false; collections = @(); failureType = $null }
+          if (Get-Command Get-AppLockerPolicy -ErrorAction SilentlyContinue) {
+            $policy.queryAttempted = $true
+            try {
+              # Read XML into memory; never print rules, paths, names or account SIDs.
+              $xml = [string](Get-AppLockerPolicy -Effective -Xml -ErrorAction Stop)
+              if ($xml.Length -gt 2097152) { throw [IO.InvalidDataException]::new('Policy exceeds bounded probe size.') }
+              $settings = New-Object Xml.XmlReaderSettings
+              $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+              $settings.XmlResolver = $null
+              $reader = [Xml.XmlReader]::Create((New-Object IO.StringReader($xml)), $settings)
+              try {
+                $document = New-Object Xml.XmlDocument
+                $document.XmlResolver = $null
+                $document.Load($reader)
+              } finally { $reader.Dispose() }
+              $policy.collections = @($document.SelectNodes('/AppLockerPolicy/RuleCollection') | ForEach-Object {
+                $type = if ($_.Type -in @('Exe', 'Dll', 'Msi', 'Script', 'Appx')) { [string]$_.Type } else { 'Unknown' }
+                $mode = if ($_.EnforcementMode -in @('Enabled', 'AuditOnly', 'NotConfigured')) { [string]$_.EnforcementMode } else { 'Unknown' }
+                [ordered]@{ type = $type; enforcementMode = $mode; ruleCount = @($_.ChildNodes | Where-Object NodeType -eq 'Element').Count }
+              } | Select-Object -First 5)
+              $policy.readSucceeded = $true
+            } catch { $policy.failureType = $_.Exception.GetType().Name }
+          }
+
+          $systemSignature = [ordered]@{ inspected = $false; status = 'Unavailable' }
+          $systemFile = Join-Path $env:WINDIR 'System32\notepad.exe'
+          if (Test-Path -LiteralPath $systemFile -PathType Leaf) {
+            try {
+              $systemSignature.status = (Get-AuthenticodeSignature -LiteralPath $systemFile -ErrorAction Stop).Status.ToString()
+              $systemSignature.inspected = $true
+            } catch { $systemSignature.status = 'ReadFailed' }
+          }
+          $report = [ordered]@{
+            scope = 'Read-only hosted Windows Server capability probe'
+            windows = [string]$os.Caption
+            version = [string]$os.Version
+            build = [string]$os.BuildNumber
+            architecture = [string]$os.OSArchitecture
+            administrativeToken = $isAdmin
+            powerShellVersion = $PSVersionTable.PSVersion.ToString()
+            appLockerModuleAvailable = [bool](Get-Module -ListAvailable AppLocker)
+            appLockerCommands = @($commands)
+            appIdServicePresent = [bool]$service
+            appIdServiceState = if ($service) { [string]$service.State } else { 'Absent' }
+            appIdServiceStartMode = if ($service) { [string]$service.StartMode } else { 'Absent' }
+            effectivePolicy = $policy
+            systemFileSignature = $systemSignature
+            policyChanged = $false
+            serviceChanged = $false
+            applicationInstalled = $false
+            privateSourceCheckedOut = $false
+            windows10Or11Validated = $false
+          }
+          $json = $report | ConvertTo-Json -Depth 6
+          if ($json.Length -gt 16384) { throw 'Probe summary exceeded its output bound.' }
+          Write-Output $json
+          $summary = @(
+            '# Read-only Windows prerequisite probe',
+            '',
+            'This is Windows Server runner evidence. It does not validate Windows 10/11, native enforcement, installation, reboot or recovery.',
+            'No policy/service writes, installer downloads, application checkout, custom secrets, artifact uploads or cache uploads were performed.',
+            '',
+            '```json',
+            $json,
+            '```'
+          ) -join [Environment]::NewLine
+          [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $summary, (New-Object Text.UTF8Encoding($false)))
