@@ -1,19 +1,28 @@
-# LockUntil beta
+# LockIn for Windows
 
-LockUntil is a local Windows app for blocking adult websites, gaming websites and applications you choose. It provides fixed timers and an always-on option with a mandatory unlock wait.
+[Get the Windows 11 x64 beta](https://logoutlockin.com/windows) · [Release notes and checksums](https://github.com/Fr4med/lockuntil-downloads/releases) · [Privacy](https://logoutlockin.com/privacy)
 
-This repository contains reviewed installers, checksums, signed beta-update metadata and a small validation workflow. Application source and private signing keys are not included.
+LockIn helps you take a break from selected apps and websites. Choose a timer or recurring schedule. You can also keep specific restrictions on around the clock.
 
-Download installers from [Releases](https://github.com/Fr4med/lockuntil-downloads/releases). Compare the installer with its release's `SHA256SUMS.txt` before running it. The runtime is included; no separate .NET installation is needed. This beta is unsigned, so Windows may warn or block it. Keep Windows security enabled and report a block instead of disabling protection.
+## First install
 
-The package targets Windows 10/11 x64. Local execution has been checked on Windows 11 x64; Windows 10, ARM emulation, clean installation and recovery on other PCs still need separate validation. Hosted Windows Server checks are identified as server checks and do not establish client compatibility.
+Download **LockUntil.Setup.exe** from a release. The .NET runtime and the browser extension for Chrome and Edge are included. No LockIn account is required. This beta needs administrator approval and has no Windows publisher signature. If Windows blocks it, stop and keep your security settings on.
 
-Setup asks for Windows administrator approval and the protection owner. It does not start a lock. Configure Chrome through Connection, choose any desktop apps you want blocked, and begin with a harmless website and the reviewed 30-second test. Gaming websites do not automatically select installed games. Closing selected apps can lose unsaved work, so app rules require explicit review and consent.
+We tested locally on Windows 11 x64. Windows 10, ARM emulation, clean installation and recovery on other PCs need separate testing. Hosted Windows Server checks cover only the server environment.
 
-An existing fixed lock must finish before an update or normal uninstall. Always-on protection requires its full unlock wait and confirmation. Closing the window leaves the Windows service running; use the tray to reopen the app. Administrator and operating-system recovery access remain outside ordinary lock controls.
+Save your work before selecting apps to close. Setup does not start a lock. For timed website locks, open **Browsers** and connect the extension in each Chrome or Edge profile you use. Start with a short Easy timer and a harmless website. Verify that it opens again once the timer ends. [Read about VPN and browser limits](https://logoutlockin.com/#vpn).
 
-The beta updater verifies signed release metadata and the installer's size and SHA-256 before requesting administrator approval. It never installs during an active lock. There is no mandatory account, subscription, cloud classification or telemetry.
+## Updates and removal
 
-Native execution prevention, work-only mode and all-Windows-account enforcement remain unavailable until deployment and recovery are validated. Chrome protection covers enrolled, enabled profiles; private-window permission remains under the user's control. The unpacked extension can be removed. Follow the included help and administrator recovery guide for exact limits.
+LockIn checks the beta feed on startup. With LockIn running, eligible versions can install an update automatically after a timed lock ends. To update while idle, save your edits, then choose **Check for updates** and **Install update**. LockIn verifies signed release metadata, installer size and SHA-256. Closing the app window leaves the service running.
 
-Do not use a main PC for strict-policy interruption or recovery experiments. Those tests belong in an explicitly disposable Windows environment with a restoration plan.
+[Removal instructions](https://logoutlockin.com/windows#remove) cover active timers, permanent restrictions and browser extensions. Your LockIn settings and history stay on the PC after uninstall. Remove the browser extension from each profile separately.
+
+Keep Windows recovery access available. Only run interruption and recovery tests in a disposable Windows environment with a restoration plan.
+
+## For other sites
+
+Link to [setup and requirements](https://logoutlockin.com/windows) or use the [current installer](https://logoutlockin.com/download). [Windows release metadata](https://logoutlockin.com/windows-release.json) gives a versioned link, byte count and SHA-256. Use the versioned link and verify the file against its matching checksum. Please keep the unsigned beta notice visible.
+
+This repository contains public installers, checksums, signed update metadata and validation workflows. GitHub's automatic source archives contain the files of this downloads repository. The application source is private.
+
