@@ -1,6 +1,6 @@
 # LockIn for Windows
 
-[Get the Windows 11 x64 beta](https://logoutlockin.com/windows) · [Release notes and checksums](https://github.com/Fr4med/lockuntil-downloads/releases) · [Privacy](https://logoutlockin.com/privacy)
+[Download the newest Windows 11 x64 beta](https://github.com/Fr4med/lockuntil-downloads/releases) · [Setup and requirements](https://logoutlockin.com/windows) · [Privacy](https://logoutlockin.com/privacy)
 
 LockIn helps you take a break from selected apps and websites. Choose a timer or recurring schedule. You can also keep specific restrictions on around the clock.
 
@@ -16,13 +16,17 @@ Save your work before selecting apps to close. Setup does not start a lock. For 
 
 LockIn checks the beta feed on startup. With LockIn running, eligible versions can install an update automatically after a timed lock ends. To update while idle, save your edits, then choose **Check for updates** and **Install update**. LockIn verifies signed release metadata, installer size and SHA-256. Closing the app window leaves the service running.
 
+If the browser still shows an older extension after a Windows update, open `chrome://extensions` or `edge://extensions` in that profile. Find LockIn and select **Reload**.
+
 [Removal instructions](https://logoutlockin.com/windows#remove) cover active timers, permanent restrictions and browser extensions. Your LockIn settings and history stay on the PC after uninstall. Remove the browser extension from each profile separately.
 
 Keep Windows recovery access available. Only run interruption and recovery tests in a disposable Windows environment with a restoration plan.
 
 ## For other sites
 
-Link to [setup and requirements](https://logoutlockin.com/windows) or use the [current installer](https://logoutlockin.com/download). [Windows release metadata](https://logoutlockin.com/windows-release.json) gives a versioned link, byte count and SHA-256. Use the versioned link and verify the file against its matching checksum. Please keep the unsigned beta notice visible.
+The [public release list](https://api.github.com/repos/Fr4med/lockuntil-downloads/releases) includes betas. For the newest installer, look for the latest dated `release-YYYYMMDD-HHMMSS` with a `LockUntil.Setup.exe` asset. Use `browser_download_url` for that asset and verify its byte count and SHA-256 against the same release.
+
+The [website download](https://logoutlockin.com/download) and [its metadata](https://logoutlockin.com/windows-release.json) update separately. Link to [setup instructions](https://logoutlockin.com/windows) and keep the unsigned beta notice visible.
 
 This repository contains public installers, checksums, signed update metadata and validation workflows. GitHub's automatic source archives contain the files of this downloads repository. The application source is private.
 
